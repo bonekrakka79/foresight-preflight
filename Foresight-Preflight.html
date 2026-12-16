@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Foresight Preflight</title>
+<style>
+:root{color-scheme:dark;font:19px system-ui;background:#111720;color:#eef3f8}body{margin:0 auto;padding:1.5rem;max-width:47rem}h1,h2{line-height:1.15}p,li{line-height:1.45}main>section{border:1px solid #8493a6;border-radius:.55rem;margin:1.25rem 0;padding:1rem}button,input{font:inherit}button{min-height:3rem;border:2px solid #b7dfff;border-radius:.4rem;background:#b7dfff;color:#102035;padding:.35rem .7rem;font-weight:700}button:disabled{opacity:.58}input{display:block;max-width:100%;margin:.65rem 0}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #ffdd83;outline-offset:4px}#status{font-weight:700;font-size:1.2rem}li{padding:.25rem 0}.small{font-size:.9rem;color:#c7d3e1}
+</style>
+<main>
+<h1>Foresight Preflight</h1>
+<p>Setup → desired outcome → design and dependencies → permission boundary → execution plan → end test → pre-test → preventative guard → proof.</p>
+<section id="input-panel" aria-labelledby="inputs"><h2 id="inputs">Practice inputs</h2>
+<p>Run the built-in practice, or select an assistant-prepared <strong>foresight-manifest.json</strong>, a <strong>foresight-plan.json</strong>, and any other declared evidence together. Only the files you choose are read. No upload, folder scan, or changes to your originals.</p>
+<label for="files">Optional local files</label><input id="files" type="file" multiple aria-describedby="file-note">
+<p id="file-note" class="small">Select the manifest and evidence in the same file selection. Max 2 MB per evidence file. File names and digests may appear in your receipt, but not file contents.</p>
+<button id="run" type="button">Run Practice</button>
+<button id="move" type="button">Move Run box below results</button>
+<p id="position" class="small" role="status" aria-live="polite">Run box is above results.</p>
+</section>
+<section id="result-panel" aria-labelledby="results"><h2 id="results">Results</h2>
+<p id="status" role="status" aria-live="polite">Ready. No checks have run.</p>
+<ol id="tests"></ol><p id="selected"></p><ul id="details"></ul>
+<button id="save" type="button" hidden>Download receipt</button>
+<p class="small">Readiness checks only. A matching file does not authenticate the source, approve a release, or start another system.</p>
+</section>
+</main>
+<script>
+const MAX_FILE = 2 * 1024 * 1024, MAX_MANIFEST = 16 * 1024, MAX_FILES = 5;
+const SCHEMA = 'foresight-practice/v1';
+const SHA = /^[a-f0-9]{64}$/;
+function exactKeys(o, names) {
+  return o !== null && typeof o === 'object' && !Array.isArray(o) &&
+    Object.keys(o).length === names.length && names.every(k=>Object.hasOwn(o,k));
+}
+function safeName(n) {
+  return typeof n === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$/.test(n);
+}
+function parseManifest(text) {
+  if (text.length > MAX_MANIFEST) throw Error('Manifest is too large.');
+  const o = JSON.parse(text);
+  if (!exactKeys(o,['schema','revision','files'])) throw Error('Unexpected or missing manifest fields.');
+  if (o.schema !== SCHEMA || typeof o.revision !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(o.revision) ||
+      !Array.isArray(o.files) || o.files.length<1 || o.files.length>MAX_FILES)
+    throw Error('Use the v1 manifest with a revision and one to five entries.');
+  const seen=new Set();
+  for(const f of o.files) {
+    if(!exactKeys(f,['name','sha256']) || !safeName(f.name) ||
+       typeof f.sha256!=='string' || !SHA.test(f.sha256) || seen.has(f.name.toLowerCase()))
+      throw Error('Use unique plain file names and lowercase SHA-256 digests.');
+    seen.add(f.name.toLowerCase());
+  }
+  return o;
+}
+async function checkEvidence(manifest, chosen, hash, onVerified) {
+  const out={status:'UNKNOWN',revision:manifest.revision,files:[]};
+  const index=new Map(), names=new Set(manifest.files.map(f=>f.name));
+  for(const f of chosen) {
+    if(!names.has(f.name) || index.has(f.name)) {
+      return {...out,status:'BLOCKED',reason:'Selected evidence includes an extra or duplicate file. No evidence bytes were read.'};
+    }
+    if(!Number.isSafeInteger(f.size) || f.size<0 || f.size>MAX_FILE) {
+      return {...out,status:'BLOCKED',reason:'An evidence file is too large or has an invalid size. No evidence bytes were read.'};
+    }
+    index.set(f.name,f);
+  }
+  for(const e of manifest.files) {
+    const f=index.get(e.name), row={name:e.name,expected:e.sha256,status:'missing'};
+    if(f) {
+      try {
+        const bytes=await f.read();
+        const actual=await hash(bytes);
+        if(typeof actual!=='string'||!SHA.test(actual)) throw Error('No digest');
+        row.actual=actual; row.status=actual===e.sha256?'match':'mismatch';
+        if(row.status==='match') onVerified?.(e.name,bytes);
+      } catch { row.status='unavailable'; }
+    }
+    out.files.push(row);
+  }
+  out.status = out.files.some(f=>f.status==='mismatch')?'BLOCKED':
+    out.files.every(f=>f.status==='match')?'READY FOR PRACTICE':'UNKNOWN';
+  return out;
+}
+function checkPlan(p) {
+  const txt=x=>typeof x==='string'&&x.trim().length>0&&x.length<=480;
+  const id=x=>typeof x==='string'&&/^[A-Z][0-9]{1,3}$/.test(x);
+  const stop=reason=>({status:'BLOCKED',reason});
+  if (!exactKeys(p,['schema','title','outcome','architecture','setup','scope','steps','end','pre','guard']) ||
+      p.schema!=='foresight-plan/v1' || ![p.title,p.outcome,p.architecture,p.guard].every(txt) ||
+      !exactKeys(p.scope,['allow','deny']) || ![p.scope.allow,p.scope.deny].every(txt))
+    return stop('The plan is missing an outcome, architecture, guard, or an explicit permission boundary.');
+  if (!exactKeys(p.end,['id','procedure','expected','evidence']) || !id(p.end.id) ||
+      ![p.end.procedure,p.end.expected,p.end.evidence].every(txt) ||
+      !exactKeys(p.pre,['covers','procedure','expected']) || p.pre.covers!==p.end.id ||
+      ![p.pre.procedure,p.pre.expected].every(txt))
+    return stop('Specify the end test and evidence first; the pre-test must reference that end test.');
+  if(!Array.isArray(p.setup)||!p.setup.length||p.setup.length>12||
+     !p.setup.every(x=>exactKeys(x,['item','state'])&&txt(x.item)&&['ready','unknown'].includes(x.state)))
+    return stop('Declare setup inputs and mark each ready or unknown.');
+  if(!Array.isArray(p.steps)||!p.steps.length||p.steps.length>12)
+    return stop('Declare 1–12 ordered steps.');
+  const seen=new Set();
+  for(const step of p.steps){
+    if(!exactKeys(step,['id','action','needs','permission'])||!id(step.id)||seen.has(step.id)||
+       !txt(step.action)||!Array.isArray(step.needs)||!step.needs.every(n=>seen.has(n))||
+       !['none','required'].includes(step.permission))
+      return stop('A step has an invalid ID, dependency, or permission field.');
+    if(step.permission==='required') return stop('A step requires external permission. This checker cannot authorize it.');
+    seen.add(step.id);
+  }
+  if(p.setup.some(x=>x.state==='unknown')) return {status:'UNKNOWN',reason:'A setup dependency is not established.'};
+  return {status:'READY FOR PRACTICE',reason:'Plan fields and their links check out. No real action is authorized.'};
+}
+function gradeCases(cases) {
+  return cases.length > 0 && cases.every(c=>c.status===c.expected)?'PASS':'FAIL';
+}
+function buildReceipt({id,time,cases,selected}) {
+  return {version:'0.1.0',id,time,practiceStatus:gradeCases(cases),cases,
+    selected:selected??null,sourceIdentityVerified:false,releaseAuthorized:false};
+}
+if(typeof module!=='undefined') module.exports={parseManifest,checkEvidence,gradeCases,buildReceipt,checkPlan};
+const run=document.getElementById('run'), picker=document.getElementById('files');
+const status=document.getElementById('status'), tests=document.getElementById('tests');
+const selected=document.getElementById('selected'), details=document.getElementById('details');
+const save=document.getElementById('save');
+const move=document.getElementById('move'), position=document.getElementById('position');
+const inputPanel=document.getElementById('input-panel'), resultPanel=document.getElementById('result-panel');
+let controlsBelow=false;
+move.addEventListener('click',()=>{
+  controlsBelow=!controlsBelow;
+  if(controlsBelow) resultPanel.after(inputPanel);
+  else resultPanel.before(inputPanel);
+  move.textContent=controlsBelow?'Move Run box above results':'Move Run box below results';
+  position.textContent=controlsBelow?'Run box moved below results.':'Run box moved above results.';
+  move.focus();
+});
+let receipt=null, busy=false, sequence=0;
+const samplePlan={"schema": "foresight-plan/v1", "title": "Check a practice bracket", "outcome": "Verify that a fictional bolt head fits before a drilling decision.", "architecture": "Pinned sample \u2192 dry-fit pre-test \u2192 depth guard \u2192 final fit receipt.", "setup": [{"item": "Synthetic bracket and bolt record", "state": "ready"}], "scope": {"allow": "Read the synthetic files and show a practice receipt.", "deny": "Drilling, changing files, or granting approval."}, "steps": [{"id": "S1", "action": "Confirm fixture and expected result.", "needs": [], "permission": "none"}, {"id": "S2", "action": "Try good and bad fits, then record the guard result.", "needs": ["S1"], "permission": "none"}], "end": {"id": "E1", "procedure": "Compare the sample fit and no-fit results.", "expected": "Fit passes; no-fit stops.", "evidence": "One receipt with expected and observed statuses."}, "pre": {"covers": "E1", "procedure": "Use a fictional bolt head too large for the pocket.", "expected": "Report BLOCKED before any real work."}, "guard": "A missing measurement or mismatch cannot pass."};
+const sample=new TextEncoder().encode('Sample bracket: bolt head fits.\n');
+const demo={schema:SCHEMA,revision:'bracket-r1',files:[{name:'bracket.txt',sha256:'36eb43ce757b9b2b917794836129fa89eefdec3586879b5bb0986a6710ca9591'}]};
+async function browserHash(bytes) {
+  const digest=await globalThis.crypto?.subtle?.digest('SHA-256',bytes);
+  if(!digest) throw Error('Local hashing unavailable');
+  return [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function runBuiltIn() {
+  const f=(a)=>({name:'bracket.txt',size:a.length,read:async()=>a});
+  const oracle=[
+    {name:'Good control',expected:'READY FOR PRACTICE',inputs:[f(sample)]},
+    {name:'Foresight: required file missing',expected:'UNKNOWN',inputs:[]},
+    {name:'Preventative guard: changed file',expected:'BLOCKED',inputs:[f(new TextEncoder().encode('changed'))]}
+  ];
+  const checks=await Promise.all(oracle.map(async ({name,expected,inputs})=>({
+    name,expected,status:(await checkEvidence(demo,inputs,browserHash)).status
+  })));
+  const planCases=[
+    ['Plan: setup to evidence','READY FOR PRACTICE',samplePlan],
+    ['Plan: dependency unconfirmed','UNKNOWN',{...samplePlan,setup:[{item:'Required sample',state:'unknown'}]}],
+    ['Plan: external permission required','BLOCKED',{...samplePlan,steps:[{...samplePlan.steps[0],permission:'required'}]}],
+    ['Plan: pre-test not tied to end test','BLOCKED',{...samplePlan,pre:{...samplePlan.pre,covers:'E2'}}]
+  ];
+  return checks.concat(planCases.map(([name,expected,p])=>({name,expected,status:checkPlan(p).status})));
+}
+async function checkSelection(list) {
+  if(!list.length) return null;
+  const source=list.filter(f=>f.name==='foresight-manifest.json');
+  if(source.length!==1||source[0].size>MAX_MANIFEST||list.length>MAX_FILES+1) {
+    return {status:'BLOCKED',reason:'Select one valid foresight-manifest.json and up to five evidence files.',files:[]};
+  }
+  let manifest;
+  try { manifest=parseManifest(await source[0].text()); }
+  catch { return {status:'BLOCKED',reason:'The manifest could not be read or does not match the documented format.',files:[]}; }
+  let plan=null;
+  const result=await checkEvidence(manifest,list.filter(f=>f!==source[0]).map(f=>({
+    name:f.name,size:f.size,read:()=>f.arrayBuffer()
+  })),browserHash,(name,bytes)=>{
+    if(name!=='foresight-plan.json') return;
+    try {
+      plan=bytes.byteLength<=MAX_MANIFEST?checkPlan(JSON.parse(new TextDecoder().decode(bytes))):null;
+    } catch { plan=null; }
+  });
+  if(result.status!=='READY FOR PRACTICE') return result;
+  if(!plan) return {...result,status:'UNKNOWN',reason:'A verified foresight-plan.json is required.'};
+  return {...result,status:plan.status,reason:plan.reason};
+}
+function say(parent, message) {
+  const li=document.createElement('li');
+  li.textContent=message;
+  parent.appendChild(li);
+}
+run.addEventListener('click',async()=>{
+  if(busy) return;
+  busy=true; run.disabled=true; picker.disabled=true; save.hidden=true; receipt=null;
+  tests.textContent=''; selected.textContent=''; details.textContent='';
+  status.textContent='Checking evidence…';
+  try{
+    const cases=await runBuiltIn();
+    const result=await checkSelection(Array.from(picker.files));
+    const now=new Date();
+    receipt=buildReceipt({id:'practice-'+now.getTime()+'-'+(++sequence),
+      time:now.toISOString(),cases,selected:result});
+    cases.forEach(c=>say(tests,c.name+': '+c.status+'; expected '+c.expected+'. '+(c.status===c.expected?'Check passed.':'Check failed.')));
+    status.textContent='Built-in practice: '+receipt.practiceStatus+'.';
+    if(result){
+      selected.textContent='Selected files: '+result.status+'. '+(result.reason??'');
+      result.files.forEach(row=>say(details,row.name+': '+row.status+'.'));
+    }else selected.textContent='No files selected. Only the built-in sample ran.';
+    save.hidden=false;
+  }catch{
+    status.textContent='Practice failed. No result was accepted.';
+  }finally{ busy=false;run.disabled=false;picker.disabled=false; }
+});
+save.addEventListener('click',()=>{
+  if(!receipt) return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)+'\n'],{type:'application/json'}));
+  const a=document.createElement('a'); a.href=url;
+  a.download='foresight-'+receipt.id+'.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+
+</script>
+</html>

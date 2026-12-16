@@ -1,0 +1,15 @@
+{
+  "schema": "foresight-plan/v1",
+  "title": "Check a practice bracket",
+  "outcome": "Verify that a fictional bolt head fits before a drilling decision.",
+  "architecture": "Pinned sample → dry-fit pre-test → depth guard → final fit receipt.",
+  "setup": [{"item":"Synthetic bracket and bolt record","state":"ready"}],
+  "scope": {"allow":"Read the synthetic files and show a practice receipt.","deny":"Drilling, changing files, or granting approval."},
+  "steps": [
+    {"id":"S1","action":"Confirm fixture and expected result.","needs":[],"permission":"none"},
+    {"id":"S2","action":"Try good and bad fits, then record the guard result.","needs":["S1"],"permission":"none"}
+  ],
+  "end": {"id":"E1","procedure":"Compare the sample fit and no-fit results.","expected":"Fit passes; no-fit stops.","evidence":"One receipt with expected and observed statuses."},
+  "pre": {"covers":"E1","procedure":"Use a fictional bolt head too large for the pocket.","expected":"Report BLOCKED before any real work."},
+  "guard": "A missing measurement or mismatch cannot pass."
+}

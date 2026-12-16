@@ -1,0 +1,14 @@
+{
+  "schema": "foresight-practice/v1",
+  "revision": "bracket-r2",
+  "files": [
+    {
+      "name": "bracket.txt",
+      "sha256": "36eb43ce757b9b2b917794836129fa89eefdec3586879b5bb0986a6710ca9591"
+    },
+    {
+      "name": "foresight-plan.json",
+      "sha256": "93b153ccbc056d7c43984dedc3c773f0778e79639b05167057c9ec7ed67a44ad"
+    }
+  ]
+}
