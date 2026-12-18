@@ -1,8 +1,8 @@
 ---
-name: foresight-preflight
+name: stick-check
 description: Produce one executable planning packet from setup to final proof for a bounded build, handoff, release, or fabrication task. Use when the user asks for foresight, early dependency discovery, a pre-test, preventative guards, or a one-shot plan.
 ---
-# Foresight Preflight
+# Stick Check
 
 Foresight identifies what could block the result. Preemptive action checks it before it blocks the work. A preventative guard keeps a bad outcome from getting through.
 

@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'), vm=require('node:vm'), crypto=require('node:crypto');
-const page=fs.readFileSync('Foresight-Preflight.html','utf8');
+const page=fs.readFileSync('Stick-Check.html','utf8');
 const source=page.match(/<script>([\s\S]*?)<\/script>/)[1];
 function runPage() {
   class Element {
